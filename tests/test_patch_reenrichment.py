@@ -77,6 +77,9 @@ class GuardedQdrant(MockQdrantClient):
         if self.before_set_payload is not None:
             callback, self.before_set_payload = self.before_set_payload, None
             callback()
+        if isinstance(points, list):
+            super().set_payload(collection_name, copy.deepcopy(payload), points)
+            return
         for point_id, point in self.points.items():
             has_id = next(
                 (c.has_id for c in points.must if getattr(c, "has_id", None) is not None), []
@@ -107,11 +110,18 @@ class InterruptedEmbeddingProvider(FakeEmbeddingProvider):
         super().__init__(vectors)
         self.during = during
 
-    def generate_embedding(self, text):
+    def _interrupt(self):
         during, self.during = self.during, None
         if during is not None:
             during()
+
+    def generate_embedding(self, text):
+        self._interrupt()
         return super().generate_embedding(text)
+
+    def generate_embeddings_batch(self, texts):
+        self._interrupt()
+        return super().generate_embeddings_batch(texts)
 
 
 def _seed(mock_state, *, enriched=True):
@@ -140,6 +150,9 @@ def _seed(mock_state, *, enriched=True):
     }
     mock_state.qdrant = qdrant
     mock_state.enrichment_queue = Queue()
+    # Only a working provider reaches the upsert; a failed one refreshes the payload.
+    mock_state.effective_vector_size = 768
+    mock_state.embedding_provider = FakeEmbeddingProvider([[0.2] * 768 for _ in range(4)])
     return qdrant
 
 
@@ -419,6 +432,31 @@ def test_enrichment_finishing_while_the_new_text_is_embedded_reaches_qdrant(
     assert payload["tags"] == memory["tags"]
     assert payload["tag_prefixes"] == memory["tag_prefixes"]
     assert payload["metadata"] == json.loads(memory["metadata"])
+
+
+def test_enrichment_finishing_before_the_provider_fails_reaches_qdrant(
+    client, mock_state, auth_headers
+):
+    # The payload-only refresh used when embedding fails needs the same graph re-read.
+    qdrant = _seed(mock_state)
+    mock_state.embedding_queue = Queue()
+    mock_state.embedding_provider = InterruptedEmbeddingProvider(
+        [], during=lambda: _run_enrichment(mock_state)
+    )
+    response = client.patch(
+        f"/memory/{MEMORY_ID}", headers=auth_headers, json={"content": NEW_CONTENT}
+    )
+    assert response.status_code == 200, response.json
+
+    memory = mock_state.memory_graph.memories[MEMORY_ID]
+    point = qdrant.points[MEMORY_ID]
+    assert point["vector"] == [0.1] * 768
+    assert point["payload"]["content_hash"] == content_fingerprint(NEW_CONTENT)
+    assert "entity:projects:orbit" in point["payload"]["tags"]
+    assert point["payload"]["tags"] == memory["tags"]
+    assert point["payload"]["metadata"] == json.loads(memory["metadata"])
+    assert mock_state.embedding_queue.get_nowait() == (MEMORY_ID, NEW_CONTENT)
+    assert _queued_ids(mock_state) == [MEMORY_ID]
 
 
 @pytest.mark.parametrize(
