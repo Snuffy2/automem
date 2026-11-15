@@ -35,6 +35,7 @@ from automem.config import (
     expand_relation_query_types,
     normalize_relation_type,
 )
+from automem.embedding.runtime_helpers import EmbeddingUnavailableError
 from automem.search import recall_timing as timing
 from automem.search.runtime_recall_helpers import (
     _graph_keyword_search,
@@ -986,6 +987,9 @@ def _apply_scope_fallback(
                 tag_mode,
                 tag_match,
             )
+    except EmbeddingUnavailableError as exc:
+        logger.warning("Scope-fallback vector search skipped: query embedding failed: %s", exc)
+        return []
     except Exception:
         logger.exception("Scope-fallback vector search failed")
         return []
@@ -1876,6 +1880,7 @@ class _QueryCandidates:
     vector_count: int
     vector_ms: float
     metadata_ms: float
+    vector_skip_reason: Optional[str] = None
 
 
 def _load_in_order(
@@ -2218,6 +2223,7 @@ def handle_recall(
         vector_matches: List[Dict[str, Any]] = []
         vector_seen: set[str] = set()
         vector_ms = 0.0
+        vector_skip_reason: Optional[str] = None
 
         if qdrant_client is not None:
             # Over-fetch vector candidates so the richer final scoring
@@ -2237,17 +2243,25 @@ def handle_recall(
                     min(max(vector_fetch_limit, recall_max_limit), RECALL_VECTOR_FETCH_CAP),
                 )
             started = time.perf_counter()
-            vector_matches = vector_search(
-                qdrant_client,
-                graph,
-                query_str,
-                embedding_param,
-                vector_fetch_limit,
-                vector_seen,
-                tag_filters,
-                tag_mode,
-                tag_match,
-            )
+            try:
+                vector_matches = vector_search(
+                    qdrant_client,
+                    graph,
+                    query_str,
+                    embedding_param,
+                    vector_fetch_limit,
+                    vector_seen,
+                    tag_filters,
+                    tag_mode,
+                    tag_match,
+                )
+            except EmbeddingUnavailableError as exc:
+                # The provider failed to embed the query (e.g. rate limited).
+                # Skip the vector leg rather than search with a meaningless
+                # placeholder vector; keyword/metadata/graph legs still run.
+                logger.warning("Recall vector search skipped: query embedding failed: %s", exc)
+                vector_skip_reason = "embedding_failed"
+                vector_matches = []
             vector_ms = (time.perf_counter() - started) * 1000
             if start_time or end_time or tag_filters or exclude_tags:
                 vector_matches = [
@@ -2276,7 +2290,13 @@ def handle_recall(
             local_results.extend(graph_matches[:remaining_slots])
 
         return _QueryCandidates(
-            query_str, local_results, context_profile, len(vector_matches), vector_ms, 0.0
+            query_str,
+            local_results,
+            context_profile,
+            len(vector_matches),
+            vector_ms,
+            0.0,
+            vector_skip_reason,
         )
 
     @timing.measure("candidate")
@@ -2573,6 +2593,7 @@ def handle_recall(
     any_context_profile: Optional[Dict[str, Any]] = None
     any_context_injected = False
     total_vector_matches = 0
+    vector_skip_reasons: Set[str] = set()
 
     max_vector_ms = max_metadata_ms = 0.0
     trace.checkpoint("setup")
@@ -2581,6 +2602,8 @@ def handle_recall(
         single_results, injected = _rank_query(candidates)
         aggregated_results.extend(single_results)
         total_vector_matches += candidates.vector_count
+        if candidates.vector_skip_reason:
+            vector_skip_reasons.add(candidates.vector_skip_reason)
         max_vector_ms = max(max_vector_ms, candidates.vector_ms)
         max_metadata_ms = max(max_metadata_ms, candidates.metadata_ms)
         if any_context_profile is None:
@@ -2920,6 +2943,8 @@ def handle_recall(
             "matched": bool(total_vector_matches),
         },
     }
+    if vector_skip_reasons:
+        response["vector_search"]["skipped_reason"] = sorted(vector_skip_reasons)[0]
 
     def _returned_expansion_count(candidates: List[Dict[str, Any]]) -> int:
         candidate_ids = {_result_memory_id(candidate) for candidate in candidates} - {""}
