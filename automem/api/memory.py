@@ -620,16 +620,14 @@ def _load_memories_by_tag_page(
     if current_only:
         now = now or datetime.now(timezone.utc)
         params["state_now"] = now.isoformat()
-        query = _by_tag_state_query(
-            f"""
+        query = _by_tag_state_query(f"""
         WHERE {_cypher_state_current("m")}
           AND size([x IN state_replacements WHERE {_cypher_state_current("x")}]) = 0
         RETURN m, state_replacements
         {_BY_TAG_ORDER}
         SKIP $offset
         LIMIT $limit_plus_one
-            """
-        )
+            """)
     else:
         query = f"""
             MATCH (m:Memory)
@@ -671,15 +669,13 @@ def _count_suppressed_by_tag(
     abort_fn: Callable[..., Any],
 ) -> int:
     """Count tag matches hidden by the current-state filter across the whole tag set."""
-    query = _by_tag_state_query(
-        f"""
+    query = _by_tag_state_query(f"""
         RETURN count(m) AS total,
                sum(CASE
                    WHEN {_cypher_state_current("m")}
                     AND size([x IN state_replacements WHERE {_cypher_state_current("x")}]) = 0
                    THEN 1 ELSE 0 END) AS current
-        """
-    )
+        """)
     params = {"tags": [tag.lower() for tag in tags], "state_now": now.isoformat()}
     try:
         result = graph.query(query, params)
