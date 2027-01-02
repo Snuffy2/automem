@@ -54,11 +54,16 @@ def create_app_helper_runtime(
         )
 
     def generate_real_embedding(
-        content: str, *, query: bool = False, allow_placeholder_fallback: bool = True
+        content: str,
+        *,
+        query: bool = False,
+        allow_placeholder_fallback: bool = True,
+        strict: bool = False,
     ) -> List[float]:
         return generate_real_embedding_value_fn(
             content,
             query=query,
+            strict=strict,
             init_embedding_provider=init_embedding_provider_fn,
             state=get_state_fn(),
             logger=logger,

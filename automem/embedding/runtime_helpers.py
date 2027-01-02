@@ -59,6 +59,10 @@ def generate_placeholder_embedding(content: str, expected_dim: int) -> List[floa
     return [rng.random() for _ in range(expected_dim)]
 
 
+class EmbeddingUnavailableError(RuntimeError):
+    """Raised in strict mode when the configured provider cannot embed the content."""
+
+
 def generate_real_embedding(
     content: str,
     *,
@@ -68,11 +72,29 @@ def generate_real_embedding(
     placeholder_embedding: Callable[[str], List[float]],
     query: bool = False,
     allow_placeholder_fallback: bool = True,
+    strict: bool = False,
 ) -> List[float]:
-    """Generate an embedding using the configured provider (query=True for search queries).
+    """Generate an embedding using the configured provider.
 
-    When the provider fails, the result is a placeholder, or an exception if
-    ``allow_placeholder_fallback`` is False. Pass False for a vector that is saved.
+    Args:
+        content: Text to embed.
+        init_embedding_provider: Initializes ``state.embedding_provider`` if needed.
+        state: Runtime state holding the provider and effective vector size.
+        logger: Logger for fallback warnings.
+        placeholder_embedding: Hash-based fallback embedder.
+        query: Embed as a search query when the provider supports it.
+        allow_placeholder_fallback: Pass False for a vector that is saved. Without a
+            provider, or when it fails, an exception is raised then.
+        strict: For search queries. Raise ``EmbeddingUnavailableError`` instead of
+            returning a placeholder vector when the configured provider fails or
+            returns the wrong dimension. A deliberately configured placeholder
+            provider, or no provider at all, still returns a placeholder vector.
+
+    Returns:
+        The embedding vector.
+
+    Raises:
+        EmbeddingUnavailableError: In strict mode, when the provider fails.
     """
     init_embedding_provider()
 
@@ -102,12 +124,21 @@ def generate_real_embedding(
                 dims,
                 expected_dim,
             )
+            if strict:
+                raise EmbeddingUnavailableError(
+                    f"provider returned an embedding with the wrong dimension "
+                    f"(expected {expected_dim})"
+                )
             return placeholder_embedding(content)
         return embedding
+    except EmbeddingUnavailableError:
+        raise
     except Exception as exc:
         if not allow_placeholder_fallback:
             raise
         logger.warning("Failed to generate embedding: %s", str(exc))
+        if strict:
+            raise EmbeddingUnavailableError(str(exc)) from exc
         return placeholder_embedding(content)
 
 
