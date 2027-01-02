@@ -225,9 +225,10 @@ Admin
 
 - POST `/admin/reembed`
   - Headers: requires both API and Admin tokens.
-  - Body: `{ "batch_size": 32, "limit": 100, "force": false }`
+  - Body: `{ "batch_size": 32, "limit": 100, "force": false, "placeholder_only": false }`
   - Embeds the memories again, the newest first, and replaces their points. `limit` stops after that many of the newest ones; leave it out to cover all of them. This includes memories whose vector is already right, so each one costs an embedding, with or without `force`.
-  - Response: `{ "status": "complete", "processed": N, "failed": K, "total": T }`, sent when the last batch is done. For a large collection that can take many minutes. `failed_ids` lists up to 10 memories that failed.
+  - `placeholder_only: true` scans Qdrant and embeds only the memories whose stored vector is the hash placeholder for its text. `limit` then counts only those.
+  - Response: `{ "status": "complete", "processed": N, "failed": K, "total": T }`, sent when the last batch is done. For a large collection that can take many minutes. `failed_ids` lists up to 10 memories that failed. With `placeholder_only`, also `placeholder_only: true` and `placeholder_points`, the number of placeholder vectors found.
 
 Consolidation
 

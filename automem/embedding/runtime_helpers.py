@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import random
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, List, Optional, Sequence
 
 # Any embedding model takes this, so a provider that fails on it is not working at all.
 PROVIDER_CHECK_TEXT = "test"
@@ -57,6 +58,34 @@ def generate_placeholder_embedding(content: str, expected_dim: int) -> List[floa
     seed = int.from_bytes(digest[:8], "little", signed=False)
     rng = random.Random(seed)
     return [rng.random() for _ in range(expected_dim)]
+
+
+def is_placeholder_vector(vector: Sequence[float], content: str) -> bool:
+    """Return whether ``vector`` is the deterministic placeholder for ``content``.
+
+    Placeholder vectors are seeded from the content hash, so a stored point can be
+    identified without extra payload. Comparison uses cosine similarity because a
+    cosine-distance collection may store normalized vectors.
+
+    Args:
+        vector: Stored vector to inspect.
+        content: Text the vector was written for.
+
+    Returns:
+        True when the vector matches the placeholder for that text.
+    """
+    if not vector or not isinstance(content, str):
+        return False
+    expected = generate_placeholder_embedding(content, len(vector))
+    try:
+        dot = sum(float(a) * b for a, b in zip(vector, expected))
+        norm = math.sqrt(sum(float(a) * float(a) for a in vector))
+    except (TypeError, ValueError):
+        return False
+    expected_norm = math.sqrt(sum(b * b for b in expected))
+    if norm == 0 or expected_norm == 0:
+        return False
+    return dot / (norm * expected_norm) >= 1 - 1e-6
 
 
 def generate_real_embedding(

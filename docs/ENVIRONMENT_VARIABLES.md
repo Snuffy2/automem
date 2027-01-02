@@ -471,7 +471,8 @@ looked at no more than the first 10,000 (`RESULTSET_SIZE` of FalkorDB).
 The check cannot tell whether a vector itself is right. It does not see a placeholder or
 other wrong vector that was saved with the present text, nor other fields of a point that
 differ from the graph, such as tags after Qdrant refused an update that left the text as it
-was. `POST /admin/reembed` with `{"force": true}` repairs both, for all memories.
+was. `POST /admin/reembed` with `{"force": true}` repairs both, for all memories. For
+placeholders alone, `{"placeholder_only": true}` embeds only the affected memories.
 
 ### Recall Settings
 
@@ -726,7 +727,10 @@ Recall with one of its tags does find it. Keyword search only fills the places t
 search leaves free, so a plain text query may not. When Qdrant refuses the new vector, the
 PATCH succeeds too and leaves the memory to the worker. Older versions saved a placeholder,
 which `/health` and the sync repair cannot see. If memories were edited or stored in a batch
-during a provider failure then, run `POST /admin/reembed` with `{"force": true}` once.
+during a provider failure then, run `POST /admin/reembed` with `{"placeholder_only": true}`
+or `scripts/reembed_embeddings.py --placeholder-only` once. A placeholder is computed from
+the text, so it can be recognized, and the other vectors are left alone. Use
+`{"force": true}` instead if a point's vector may belong to an older text.
 
 The background worker checks graph content before storage and again after Qdrant
 confirms the write. A content change invalidates that vector and retries with the
