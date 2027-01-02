@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from automem.embedding.runtime_helpers import generate_placeholder_embedding
 from tests.test_api_endpoints import admin_headers, client, mock_state  # noqa: F401
 
 RESULT_LIMIT = 2
@@ -156,6 +157,33 @@ def test_negative_limit_is_refused(client, graph, admin_headers, mock_state):  #
 
     assert response.status_code == 400
     assert mock_state.embedding_provider.batches == []
+
+
+@pytest.fixture
+def placeholder_days(graph, mock_state):  # noqa: F811
+    """Every memory has a point. Those of day 1, 2 and 4 hold a placeholder."""
+    size = mock_state.effective_vector_size
+    for day in range(1, 6):
+        text = f"day {day}"
+        vector = generate_placeholder_embedding(text, size) if day in (1, 2, 4) else [0.5] * size
+        mock_state.qdrant.points[memory_id(day)] = {"vector": vector, "payload": {"content": text}}
+
+
+def test_route_placeholder_limit_counts_only_placeholders(
+    post, placeholder_days, mock_state  # noqa: F811
+):
+    result = post(placeholder_only=True, limit=2)
+
+    assert mock_state.embedding_provider.batches == [["day 4", "day 2"]]
+    assert (result["processed"], result["placeholder_points"]) == (2, 3)
+
+
+def test_script_placeholder_limit_counts_only_placeholders(
+    run_script, placeholder_days, mock_state  # noqa: F811
+):
+    run_script("--placeholder-only", "--limit", "2")
+
+    assert mock_state.embedding_provider.batches == [["day 1", "day 2"]]
 
 
 # ---- Memories that change meanwhile ----

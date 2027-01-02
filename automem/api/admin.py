@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
 from flask import Blueprint, abort, jsonify, request
 
 from automem.config import RECALL_EXCLUDED_TYPES
 from automem.stores.memory_reader import fetch_memory_rows, find_memory_ids
+from automem.stores.placeholder_points import find_placeholder_point_ids
 from automem.stores.vector_payload import build_qdrant_payload
 from automem.sync.accounting import find_vector_drift
 
@@ -86,6 +87,8 @@ def create_admin_blueprint_full(
             limit: int - only this many of the newest memories (default: all)
             force: bool (default: False) - count memories without content towards `limit`.
                 Both modes embed every memory that has content, also when its point is right.
+            placeholder_only: bool (default: False) - embed only memories whose stored vector
+                is the hash placeholder for its text. `limit` then counts only those.
         """
         require_admin_token()
 
@@ -108,14 +111,39 @@ def create_admin_blueprint_full(
         if limit is not None and limit < 0:
             abort(400, description="'limit' must not be negative")
         force_reembed = bool(payload.get("force", False))
+        placeholder_only = bool(payload.get("placeholder_only", False))
 
         graph = get_memory_graph()
         if graph is None:
             abort(503, description="FalkorDB is unavailable")
 
+        placeholder_ids: Set[str] = set()
+        if placeholder_only:
+            try:
+                placeholder_ids = set(find_placeholder_point_ids(qdrant_client, collection_name))
+            except Exception:
+                logger.exception("Failed to scan Qdrant for placeholder vectors")
+                abort(503, description="Failed to scan Qdrant for placeholder vectors")
+            if not placeholder_ids:
+                return jsonify(
+                    {
+                        "status": "complete",
+                        "message": "No placeholder vectors found",
+                        "placeholder_only": True,
+                        "placeholder_points": 0,
+                        "processed": 0,
+                        "total": 0,
+                    }
+                )
+
         memory_ids = find_memory_ids(
-            graph, newest_first=True, limit=limit, with_content=not force_reembed
+            graph,
+            newest_first=True,
+            limit=None if placeholder_only else limit,
+            with_content=not force_reembed,
         )
+        if placeholder_only:
+            memory_ids = [mid for mid in memory_ids if str(mid) in placeholder_ids][:limit]
         processed = 0
         failed = 0
         failed_ids: List[str] = []
@@ -176,6 +204,9 @@ def create_admin_blueprint_full(
             "batch_size": batch_size,
             "metadata_preserved": True,
         }
+        if placeholder_only:
+            response["placeholder_only"] = True
+            response["placeholder_points"] = len(placeholder_ids)
         if failed_ids:
             response["failed_ids"] = failed_ids[:10]
             if len(failed_ids) > 10:

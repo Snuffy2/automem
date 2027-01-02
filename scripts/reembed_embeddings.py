@@ -6,7 +6,10 @@ Ollama, FastEmbed, etc.), so whatever provider you have configured will be
 used automatically.
 
 Usage:
-    python scripts/reembed_embeddings.py [--batch-size 32] [--limit 0]
+    python scripts/reembed_embeddings.py [--batch-size 32] [--limit 0] [--placeholder-only]
+
+``--placeholder-only`` re-embeds just the memories whose Qdrant vector is the
+deterministic hash placeholder for their content, leaving real embeddings alone.
 
 Environment:
     EMBEDDING_PROVIDER: Provider selection (default: auto)
@@ -37,6 +40,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from automem.config import EMBEDDING_MODEL, VECTOR_SIZE
 from automem.stores.memory_reader import fetch_memory_rows, find_memory_ids
+from automem.stores.placeholder_points import find_placeholder_point_ids
 from automem.stores.vector_payload import build_qdrant_payload
 
 logger = logging.getLogger("reembed")
@@ -204,6 +208,11 @@ def main() -> None:
     parser.add_argument(
         "--limit", type=int, default=0, help="Only this many of the oldest memories (0: all)"
     )
+    parser.add_argument(
+        "--placeholder-only",
+        action="store_true",
+        help="Only memories whose Qdrant vector is a hash placeholder; --limit counts only those",
+    )
     args = parser.parse_args()
 
     load_environment()
@@ -212,7 +221,17 @@ def main() -> None:
 
     graph = get_graph()
     limit = args.limit if args.limit > 0 else None
-    memory_ids = find_memory_ids(graph, newest_first=False, limit=limit)
+    if args.placeholder_only:
+        qdrant = get_qdrant_client()
+        if qdrant is None:
+            raise SystemExit(1)
+        collection = os.getenv("QDRANT_COLLECTION", "memories")
+        placeholder_ids = set(find_placeholder_point_ids(qdrant, collection))
+        logger.info("Found %d placeholder vectors in '%s'", len(placeholder_ids), collection)
+        memory_ids = find_memory_ids(graph, newest_first=False)
+        memory_ids = [mid for mid in memory_ids if str(mid) in placeholder_ids][:limit]
+    else:
+        memory_ids = find_memory_ids(graph, newest_first=False, limit=limit)
     if not memory_ids:
         logger.info("No memories found")
         return

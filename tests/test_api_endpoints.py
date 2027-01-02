@@ -20,6 +20,7 @@ from app import _normalize_timestamp, utc_now
 from automem import config
 from automem.api import recall as recall_module
 from automem.api.recall import _expand_related_memories, handle_recall
+from automem.embedding.runtime_helpers import generate_placeholder_embedding
 from automem.utils import scoring
 from automem.utils.scoring import _compute_metadata_score, _compute_recency_score
 from automem.utils.text import _extract_keywords
@@ -91,13 +92,17 @@ class MockQdrantClient:
         with_payload=True,
         with_vectors=False,
     ):
-        """Mock scroll to support tag-only queries."""
-        _ = offset, with_vectors
+        """Mock scroll to support tag-only queries and vector scans."""
+        _ = offset
         matches = []
         for point_id, point in self.points.items():
             payload = point["payload"]
             if self._filter_matches(payload, scroll_filter):
-                mock_point = SimpleNamespace(id=point_id, payload=payload)
+                mock_point = SimpleNamespace(
+                    id=point_id,
+                    payload=payload,
+                    vector=point["vector"] if with_vectors else None,
+                )
                 matches.append(mock_point)
             if len(matches) >= limit:
                 break
@@ -3541,6 +3546,68 @@ def test_admin_reembed_counts_placeholder_provider_as_failed(client, mock_state,
     assert data["failed"] == 1
     assert data["failed_ids"] == [memory_id]
     assert memory_id not in mock_state.qdrant.points
+    assert mock_state.embedding_provider.batch_calls == []
+
+
+def test_admin_reembed_placeholder_only_repairs_placeholder_points(
+    client, mock_state, admin_headers
+):
+    """placeholder_only re-embeds hash-placeholder points and leaves real vectors alone."""
+    mock_state.openai_client = None
+    mock_state.effective_vector_size = 768
+    mock_state.embedding_provider = FakeEmbeddingProvider([[0.5] * 768])
+
+    placeholder_id = "abababab-abab-abab-abab-abababababab"
+    real_id = "cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd"
+    placeholder_content = "Stored while the provider was down"
+    real_vector = [0.9] * 768
+    for memory_id, content, vector in [
+        (
+            placeholder_id,
+            placeholder_content,
+            generate_placeholder_embedding(placeholder_content, 768),
+        ),
+        (real_id, "Embedded normally", real_vector),
+    ]:
+        mock_state.memory_graph.memories[memory_id] = {
+            "id": memory_id,
+            "content": content,
+            "tags": ["test"],
+        }
+        mock_state.qdrant.points[memory_id] = {"vector": vector, "payload": {"content": content}}
+
+    response = client.post("/admin/reembed", json={"placeholder_only": True}, headers=admin_headers)
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["status"] == "complete"
+    assert data["placeholder_only"] is True
+    assert data["placeholder_points"] == 1
+    assert data["processed"] == 1
+    assert mock_state.embedding_provider.batch_calls == [[placeholder_content]]
+    assert mock_state.qdrant.points[placeholder_id]["vector"] == [0.5] * 768
+    assert mock_state.qdrant.points[real_id]["vector"] == real_vector
+
+
+def test_admin_reembed_placeholder_only_noop_without_placeholders(
+    client, mock_state, admin_headers
+):
+    """placeholder_only does not touch the provider when no placeholder points exist."""
+    mock_state.effective_vector_size = 768
+    mock_state.embedding_provider = FakeEmbeddingProvider([])
+    memory_id = "efefefef-efef-efef-efef-efefefefefef"
+    mock_state.memory_graph.memories[memory_id] = {"id": memory_id, "content": "Real one"}
+    mock_state.qdrant.points[memory_id] = {
+        "vector": [0.9] * 768,
+        "payload": {"content": "Real one"},
+    }
+
+    response = client.post("/admin/reembed", json={"placeholder_only": True}, headers=admin_headers)
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["processed"] == 0
+    assert data["total"] == 0
     assert mock_state.embedding_provider.batch_calls == []
 
 
